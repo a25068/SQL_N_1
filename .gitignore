@@ -1,0 +1,17 @@
+*.class
+*.jar
+*.exe
+*.dll
+*.db
+*.jmod
+*.jsa
+*.zip
+*.mp4
+
+jre/
+BachHoaXanh/app/
+BachHoaXanh/runtime/
+BachHoaXanh_SIMS_App/runtime/
+bin/
+dong_goi/
+videos/
