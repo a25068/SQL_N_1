@@ -291,7 +291,7 @@ public class ModuleSalesRevenuePanel extends JPanel {
     }
 
     private void initShiftTableDB() {
-        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db");
+        try (Connection conn = DatabaseHelper.getConnection();
              Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE IF NOT EXISTS staff_shifts (" +
                 "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
@@ -355,7 +355,7 @@ public class ModuleSalesRevenuePanel extends JPanel {
             }
         } catch (Exception ignored) {}
 
-        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db");
+        try (Connection conn = DatabaseHelper.getConnection();
              Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery("SELECT username, full_name, role FROM users WHERE role != 'CUSTOMER' AND role != 'CUSTOMER_MGR'")) {
             while (rs.next()) {
@@ -384,7 +384,7 @@ public class ModuleSalesRevenuePanel extends JPanel {
             return;
         }
 
-        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db");
+        try (Connection conn = DatabaseHelper.getConnection();
              PreparedStatement ps = conn.prepareStatement(
                  "INSERT INTO staff_shifts (work_date, staff_name, shift_name, position_name, note, status) VALUES (?, ?, ?, ?, ?, 'ASSIGNED')")) {
             ps.setString(1, date);
@@ -403,7 +403,7 @@ public class ModuleSalesRevenuePanel extends JPanel {
     }
 
     private void deleteShiftById(int id) {
-        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db");
+        try (Connection conn = DatabaseHelper.getConnection();
              PreparedStatement ps = conn.prepareStatement("DELETE FROM staff_shifts WHERE id = ?")) {
             ps.setInt(1, id);
             ps.executeUpdate();
@@ -416,7 +416,7 @@ public class ModuleSalesRevenuePanel extends JPanel {
     public void loadShiftTable() {
         if (shiftModel == null) return;
         shiftModel.setRowCount(0);
-        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db");
+        try (Connection conn = DatabaseHelper.getConnection();
              Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery("SELECT id, work_date, staff_name, shift_name, position_name, note, status FROM staff_shifts ORDER BY work_date DESC, id DESC")) {
             while (rs.next()) {

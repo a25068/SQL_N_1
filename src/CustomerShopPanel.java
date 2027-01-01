@@ -388,7 +388,7 @@ public class CustomerShopPanel extends JPanel {
 
     public void loadRecipeConfig() {
         recipeList.clear();
-        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db");
+        try (Connection conn = DatabaseHelper.getConnection();
              Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE IF NOT EXISTS recipe_videos (slot INTEGER PRIMARY KEY, title TEXT, img_path TEXT, video_path TEXT)");
             ResultSet rsCount = st.executeQuery("SELECT COUNT(*) FROM recipe_videos");
@@ -880,7 +880,7 @@ public class CustomerShopPanel extends JPanel {
     }
 
     private void saveOrderRecordToHistory(String itemsSummary, double totalAmount, String paymentMethod) {
-        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db")) {
+        try (Connection conn = DatabaseHelper.getConnection()) {
             try (Statement st = conn.createStatement()) {
                 st.execute("PRAGMA busy_timeout = 5000");
                 st.execute("CREATE TABLE IF NOT EXISTS orders (" +

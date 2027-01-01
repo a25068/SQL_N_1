@@ -6,7 +6,11 @@ import java.time.format.DateTimeFormatter;
 import java.util.*;
 
 public class DatabaseHelper {
-    private static final String DB_URL = "jdbc:sqlite:bhx.db";
+    private static final String DB_URL = "jdbc:sqlite:bhx.db?foreign_keys=on";
+
+    public static Connection getConnection() throws SQLException {
+        return DriverManager.getConnection(DB_URL);
+    }
 
     public static void initDatabase() {
         try { Class.forName("org.sqlite.JDBC"); } catch (Exception ignored) {}
@@ -68,7 +72,8 @@ public class DatabaseHelper {
                          "ngay_nhap TEXT NOT NULL, " +
                          "han_su_dung TEXT NOT NULL, " +
                          "so_luong_nhap INTEGER NOT NULL, " +
-                         "so_luong_con INTEGER NOT NULL)");
+                         "so_luong_con INTEGER NOT NULL, " +
+                         "FOREIGN KEY (san_pham_id) REFERENCES SanPham(id) ON UPDATE CASCADE ON DELETE RESTRICT)");
 
             stmt.execute("CREATE TABLE IF NOT EXISTS HangHuBe (" +
                          "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
@@ -77,7 +82,8 @@ public class DatabaseHelper {
                          "so_luong_hong INTEGER NOT NULL, " +
                          "nguyen_nhan TEXT NOT NULL, " +
                          "trang_thai_xu_ly TEXT NOT NULL, " +
-                         "ngay_ghi_nhan TEXT NOT NULL)");
+                         "ngay_ghi_nhan TEXT NOT NULL, " +
+                         "FOREIGN KEY (san_pham_id) REFERENCES SanPham(id) ON UPDATE CASCADE ON DELETE RESTRICT)");
 
             stmt.execute("CREATE TABLE IF NOT EXISTS HoaDon (" +
                          "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
@@ -122,6 +128,14 @@ public class DatabaseHelper {
                          "ghi_chu TEXT DEFAULT '', " +
                          "thoi_gian_chot TEXT NOT NULL)");
 
+            ensureUsersAndOrdersSchema(conn);
+            mergeDuplicateCustomerPhones(conn);
+            stmt.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_customer_phone_unique " +
+                         "ON users(TRIM(phone)) WHERE UPPER(role) = 'CUSTOMER' AND TRIM(COALESCE(phone, '')) <> ''");
+            ensureProductForeignKeys(conn);
+            ensureOrdersForeignKey(conn);
+            reconcileInventoryBatches(conn);
+
             ResultSet rsVoucher = stmt.executeQuery("SELECT COUNT(*) FROM Vouchers");
             if (rsVoucher.next() && rsVoucher.getInt(1) == 0) {
                 stmt.execute("INSERT INTO Vouchers VALUES ('BHX10', 'PERCENT', 10, 50000, 100, '10% Off Orders from 50,000 VND')");
@@ -139,6 +153,307 @@ public class DatabaseHelper {
         } catch (SQLException e) {
             JOptionPane.showMessageDialog(null, "SQLite Database Error: " + e.getMessage());
         }
+    }
+
+    private static void ensureUsersAndOrdersSchema(Connection conn) throws SQLException {
+        try (Statement stmt = conn.createStatement()) {
+            stmt.execute("CREATE TABLE IF NOT EXISTS users (" +
+                         "username TEXT PRIMARY KEY, password TEXT, role TEXT, full_name TEXT, phone TEXT, " +
+                         "created_by TEXT, points INTEGER DEFAULT 0, status TEXT DEFAULT 'Active', " +
+                         "gmail TEXT, dob TEXT)");
+            stmt.execute("CREATE TABLE IF NOT EXISTS orders (" +
+                         "order_id TEXT PRIMARY KEY, customer_username TEXT, customer_name TEXT, " +
+                         "order_date TEXT, items_summary TEXT, total_amount REAL, payment_method TEXT, " +
+                         "status TEXT DEFAULT 'COMPLETED', return_reason TEXT, " +
+                         "FOREIGN KEY (customer_username) REFERENCES users(username) ON UPDATE CASCADE ON DELETE SET NULL)");
+        }
+        ensureColumn(conn, "users", "role", "TEXT");
+        ensureColumn(conn, "users", "phone", "TEXT");
+        ensureColumn(conn, "users", "created_by", "TEXT");
+        ensureColumn(conn, "users", "points", "INTEGER DEFAULT 0");
+        ensureColumn(conn, "users", "status", "TEXT DEFAULT 'Active'");
+        ensureColumn(conn, "users", "gmail", "TEXT");
+        ensureColumn(conn, "users", "dob", "TEXT");
+        ensureColumn(conn, "orders", "customer_username", "TEXT");
+        ensureColumn(conn, "orders", "customer_name", "TEXT");
+        ensureColumn(conn, "orders", "order_date", "TEXT");
+        ensureColumn(conn, "orders", "items_summary", "TEXT");
+        ensureColumn(conn, "orders", "total_amount", "REAL");
+        ensureColumn(conn, "orders", "payment_method", "TEXT");
+        ensureColumn(conn, "orders", "status", "TEXT DEFAULT 'COMPLETED'");
+        ensureColumn(conn, "orders", "return_reason", "TEXT");
+    }
+
+    private static void ensureColumn(Connection conn, String table, String column, String definition) throws SQLException {
+        try (Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery("PRAGMA table_info(" + table + ")")) {
+            while (rs.next()) {
+                if (column.equalsIgnoreCase(rs.getString("name"))) return;
+            }
+        }
+        try (Statement stmt = conn.createStatement()) {
+            stmt.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
+        }
+    }
+
+    private static boolean hasForeignKey(Connection conn, String table, String fromColumn,
+                                         String parentTable, String toColumn) throws SQLException {
+        try (Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery("PRAGMA foreign_key_list(" + table + ")")) {
+            while (rs.next()) {
+                if (fromColumn.equalsIgnoreCase(rs.getString("from"))
+                        && parentTable.equalsIgnoreCase(rs.getString("table"))
+                        && toColumn.equalsIgnoreCase(rs.getString("to"))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static void ensureProductForeignKeys(Connection conn) throws SQLException {
+        ensureForeignKey(conn, "LoNhapKho", "LoNhapKho_legacy_fk", "san_pham_id",
+                "SanPham", "id",
+                "CREATE TABLE LoNhapKho (id INTEGER PRIMARY KEY AUTOINCREMENT, san_pham_id INTEGER NOT NULL, " +
+                "ten_sp TEXT NOT NULL, ncc TEXT NOT NULL, ngay_nhap TEXT NOT NULL, han_su_dung TEXT NOT NULL, " +
+                "so_luong_nhap INTEGER NOT NULL, so_luong_con INTEGER NOT NULL, " +
+                "FOREIGN KEY (san_pham_id) REFERENCES SanPham(id) ON UPDATE CASCADE ON DELETE RESTRICT)",
+                "INSERT INTO LoNhapKho (id, san_pham_id, ten_sp, ncc, ngay_nhap, han_su_dung, so_luong_nhap, so_luong_con) " +
+                "SELECT id, san_pham_id, ten_sp, ncc, ngay_nhap, han_su_dung, so_luong_nhap, so_luong_con FROM LoNhapKho_legacy_fk");
+        ensureForeignKey(conn, "HangHuBe", "HangHuBe_legacy_fk", "san_pham_id",
+                "SanPham", "id",
+                "CREATE TABLE HangHuBe (id INTEGER PRIMARY KEY AUTOINCREMENT, san_pham_id INTEGER NOT NULL, " +
+                "ten_sp TEXT NOT NULL, so_luong_hong INTEGER NOT NULL, nguyen_nhan TEXT NOT NULL, " +
+                "trang_thai_xu_ly TEXT NOT NULL, ngay_ghi_nhan TEXT NOT NULL, " +
+                "FOREIGN KEY (san_pham_id) REFERENCES SanPham(id) ON UPDATE CASCADE ON DELETE RESTRICT)",
+                "INSERT INTO HangHuBe (id, san_pham_id, ten_sp, so_luong_hong, nguyen_nhan, trang_thai_xu_ly, ngay_ghi_nhan) " +
+                "SELECT id, san_pham_id, ten_sp, so_luong_hong, nguyen_nhan, trang_thai_xu_ly, ngay_ghi_nhan FROM HangHuBe_legacy_fk");
+    }
+
+    private static void ensureOrdersForeignKey(Connection conn) throws SQLException {
+        ensureForeignKey(conn, "orders", "orders_legacy_fk", "customer_username",
+                "users", "username",
+                "CREATE TABLE orders (order_id TEXT PRIMARY KEY, customer_username TEXT, customer_name TEXT, " +
+                "order_date TEXT, items_summary TEXT, total_amount REAL, payment_method TEXT, " +
+                "status TEXT DEFAULT 'COMPLETED', return_reason TEXT, " +
+                "FOREIGN KEY (customer_username) REFERENCES users(username) ON UPDATE CASCADE ON DELETE SET NULL)",
+                "INSERT INTO orders (order_id, customer_username, customer_name, order_date, items_summary, total_amount, payment_method, status, return_reason) " +
+                "SELECT order_id, customer_username, customer_name, order_date, items_summary, total_amount, payment_method, status, return_reason FROM orders_legacy_fk");
+    }
+
+    private static void ensureForeignKey(Connection conn, String table, String legacyTable,
+                                         String fromColumn, String parentTable, String toColumn,
+                                         String createSql, String copySql) throws SQLException {
+        if (hasForeignKey(conn, table, fromColumn, parentTable, toColumn)) return;
+        String orphanSql = "SELECT COUNT(*) FROM " + table + " child LEFT JOIN " + parentTable +
+                " parent ON child." + fromColumn + " = parent." + toColumn +
+                " WHERE child." + fromColumn + " IS NOT NULL AND parent." + toColumn + " IS NULL";
+        try (Statement stmt = conn.createStatement(); ResultSet rs = stmt.executeQuery(orphanSql)) {
+            if (rs.next() && rs.getInt(1) > 0) {
+                throw new SQLException("Cannot add foreign key to " + table + ": orphan records exist.");
+            }
+        }
+
+        boolean autoCommit = conn.getAutoCommit();
+        conn.setAutoCommit(false);
+        try (Statement stmt = conn.createStatement()) {
+            stmt.execute("ALTER TABLE " + table + " RENAME TO " + legacyTable);
+            stmt.execute(createSql);
+            stmt.execute(copySql);
+            stmt.execute("DROP TABLE " + legacyTable);
+            conn.commit();
+        } catch (SQLException e) {
+            conn.rollback();
+            throw e;
+        } finally {
+            conn.setAutoCommit(autoCommit);
+        }
+    }
+
+    private static void mergeDuplicateCustomerPhones(Connection conn) throws SQLException {
+        List<String> duplicatePhones = new ArrayList<>();
+        try (Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery(
+                     "SELECT TRIM(phone) FROM users WHERE UPPER(role) = 'CUSTOMER' " +
+                     "AND TRIM(COALESCE(phone, '')) <> '' GROUP BY TRIM(phone) HAVING COUNT(*) > 1")) {
+            while (rs.next()) duplicatePhones.add(rs.getString(1));
+        }
+        if (duplicatePhones.isEmpty()) return;
+
+        boolean autoCommit = conn.getAutoCommit();
+        conn.setAutoCommit(false);
+        try {
+            for (String phone : duplicatePhones) {
+                List<CustomerAccount> accounts = new ArrayList<>();
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "SELECT username, COALESCE(points, 0), COALESCE(status, 'Active'), " +
+                        "COALESCE(gmail, ''), COALESCE(dob, ''), COALESCE(created_by, '') " +
+                        "FROM users WHERE UPPER(role) = 'CUSTOMER' AND TRIM(phone) = ?")) {
+                    ps.setString(1, phone);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            accounts.add(new CustomerAccount(rs.getString(1), rs.getInt(2),
+                                    rs.getString(3), rs.getString(4), rs.getString(5), rs.getString(6)));
+                        }
+                    }
+                }
+                accounts.sort((a, b) -> {
+                    int phoneUsername = Boolean.compare(!phone.equals(a.username), !phone.equals(b.username));
+                    if (phoneUsername != 0) return phoneUsername;
+                    int activeStatus = Boolean.compare(!"ACTIVE".equalsIgnoreCase(a.status), !"ACTIVE".equalsIgnoreCase(b.status));
+                    return activeStatus != 0 ? activeStatus : a.username.compareToIgnoreCase(b.username);
+                });
+
+                CustomerAccount primary = accounts.get(0);
+                int points = 0;
+                boolean anyActive = false;
+                String gmail = "";
+                String dob = "";
+                String createdBy = "";
+                for (CustomerAccount account : accounts) {
+                    points += account.points;
+                    anyActive |= "ACTIVE".equalsIgnoreCase(account.status);
+                    if (gmail.isEmpty()) gmail = account.gmail.trim();
+                    if (dob.isEmpty()) dob = account.dob.trim();
+                    if (createdBy.isEmpty()) createdBy = account.createdBy.trim();
+                    if (!primary.username.equals(account.username)) {
+                        try (PreparedStatement ps = conn.prepareStatement(
+                                "UPDATE orders SET customer_username = ? WHERE customer_username = ?")) {
+                            ps.setString(1, primary.username);
+                            ps.setString(2, account.username);
+                            ps.executeUpdate();
+                        }
+                        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM users WHERE username = ?")) {
+                            ps.setString(1, account.username);
+                            ps.executeUpdate();
+                        }
+                    }
+                }
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "UPDATE users SET phone = ?, points = ?, status = ?, gmail = ?, dob = ?, created_by = ? WHERE username = ?")) {
+                    ps.setString(1, phone);
+                    ps.setInt(2, points);
+                    ps.setString(3, anyActive ? "Active" : primary.status);
+                    ps.setString(4, gmail);
+                    ps.setString(5, dob);
+                    ps.setString(6, createdBy);
+                    ps.setString(7, primary.username);
+                    ps.executeUpdate();
+                }
+            }
+            conn.commit();
+        } catch (SQLException e) {
+            conn.rollback();
+            throw e;
+        } finally {
+            conn.setAutoCommit(autoCommit);
+        }
+    }
+
+    private static final class CustomerAccount {
+        private final String username;
+        private final int points;
+        private final String status;
+        private final String gmail;
+        private final String dob;
+        private final String createdBy;
+
+        private CustomerAccount(String username, int points, String status, String gmail, String dob, String createdBy) {
+            this.username = username;
+            this.points = points;
+            this.status = status;
+            this.gmail = gmail;
+            this.dob = dob;
+            this.createdBy = createdBy;
+        }
+    }
+
+    private static void reconcileInventoryBatches(Connection conn) throws SQLException {
+        boolean autoCommit = conn.getAutoCommit();
+        conn.setAutoCommit(false);
+        try (Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery("SELECT id, ten, ton_kho FROM SanPham ORDER BY id")) {
+            while (rs.next()) {
+                reconcileProductBatches(conn, rs.getInt("id"), rs.getString("ten"), rs.getInt("ton_kho"));
+            }
+            conn.commit();
+        } catch (SQLException e) {
+            conn.rollback();
+            throw e;
+        } finally {
+            conn.setAutoCommit(autoCommit);
+        }
+    }
+
+    private static void reconcileProductBatches(Connection conn, int productId, String productName,
+                                                int stock) throws SQLException {
+        if (stock < 0) throw new SQLException("Product stock cannot be negative: " + productId);
+        List<long[]> batches = new ArrayList<>();
+        long batchStock = 0;
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT id, so_luong_con FROM LoNhapKho WHERE san_pham_id = ? ORDER BY id DESC")) {
+            ps.setInt(1, productId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    int remaining = rs.getInt("so_luong_con");
+                    if (remaining < 0) throw new SQLException("Negative batch stock: " + rs.getInt("id"));
+                    batches.add(new long[]{rs.getInt("id"), remaining});
+                    batchStock += remaining;
+                }
+            }
+        }
+        long difference = stock - batchStock;
+        if (difference > 0) {
+            String today = LocalDate.now().format(DateTimeFormatter.ofPattern("dd/MM/yyyy"));
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "INSERT INTO LoNhapKho (san_pham_id, ten_sp, ncc, ngay_nhap, han_su_dung, so_luong_nhap, so_luong_con) " +
+                    "VALUES (?, ?, 'Opening balance reconciliation', ?, '', ?, ?)")) {
+                ps.setInt(1, productId);
+                ps.setString(2, productName);
+                ps.setString(3, today);
+                ps.setLong(4, difference);
+                ps.setLong(5, difference);
+                ps.executeUpdate();
+            }
+        } else if (difference < 0) {
+            long surplus = -difference;
+            for (long[] batch : batches) {
+                long reduction = Math.min(surplus, batch[1]);
+                if (reduction > 0) {
+                    try (PreparedStatement ps = conn.prepareStatement(
+                            "UPDATE LoNhapKho SET so_luong_con = so_luong_con - ? WHERE id = ?")) {
+                        ps.setLong(1, reduction);
+                        ps.setLong(2, batch[0]);
+                        ps.executeUpdate();
+                    }
+                    surplus -= reduction;
+                }
+                if (surplus == 0) break;
+            }
+            if (surplus != 0) throw new SQLException("Could not reconcile inventory batches for product " + productId);
+        }
+    }
+
+    private static boolean deductInventoryBatches(Connection conn, int productId, int quantity) throws SQLException {
+        if (quantity <= 0) return false;
+        int remaining = quantity;
+        try (PreparedStatement batches = conn.prepareStatement(
+                "SELECT id, so_luong_con FROM LoNhapKho WHERE san_pham_id = ? AND so_luong_con > 0 ORDER BY ngay_nhap ASC, id ASC");
+             PreparedStatement deduct = conn.prepareStatement(
+                     "UPDATE LoNhapKho SET so_luong_con = so_luong_con - ? WHERE id = ? AND so_luong_con >= ?")) {
+            batches.setInt(1, productId);
+            try (ResultSet rs = batches.executeQuery()) {
+                while (rs.next() && remaining > 0) {
+                    int amount = Math.min(remaining, rs.getInt("so_luong_con"));
+                    deduct.setInt(1, amount);
+                    deduct.setInt(2, rs.getInt("id"));
+                    deduct.setInt(3, amount);
+                    if (deduct.executeUpdate() != 1) return false;
+                    remaining -= amount;
+                }
+            }
+        }
+        return remaining == 0;
     }
 
     // --- DUPLICATE CHECK HELPERS ---
@@ -326,50 +641,69 @@ public class DatabaseHelper {
 
     public static List<Object[]> getStaffKPIRecommendations() {
         List<Object[]> list = new ArrayList<>();
-        try (Connection conn = DriverManager.getConnection(DB_URL);
-             Statement stmt = conn.createStatement();
-             ResultSet rs = stmt.executeQuery("SELECT id, ho_ten, COALESCE(so_gio_lam, 0), COALESCE(luong_gio, 0), chuc_vu FROM NhanVien ORDER BY ho_ten")) {
-            while (rs.next()) {
-                String name = rs.getString("ho_ten");
-                double hours = rs.getDouble("so_gio_lam");
+        try (Connection conn = DriverManager.getConnection(DB_URL)) {
+            ensureKpiSchema(conn);
+            try (Statement stmt = conn.createStatement();
+                 ResultSet rs = stmt.executeQuery("SELECT id, ho_ten, COALESCE(so_gio_lam, 0) AS so_gio_lam, " +
+                         "COALESCE(luong_gio, 0) AS luong_gio, chuc_vu FROM NhanVien ORDER BY ho_ten")) {
+                while (rs.next()) {
+                    String name = rs.getString("ho_ten");
+                    double hours = rs.getDouble("so_gio_lam");
 
-                double revenue = 0;
-                int customers = 0;
-                try (PreparedStatement psRevenue = conn.prepareStatement(
-                        "SELECT COALESCE(SUM(tong_tien), 0) FROM HoaDon WHERE nhan_vien_ban LIKE ?")) {
-                    psRevenue.setString(1, "%" + name + "%");
-                    try (ResultSet rr = psRevenue.executeQuery()) {
-                        if (rr.next()) revenue = rr.getDouble(1);
+                    double revenue = 0;
+                    int customers = 0;
+                    try (PreparedStatement psRevenue = conn.prepareStatement(
+                            "SELECT COALESCE(SUM(tong_tien), 0) FROM HoaDon WHERE nhan_vien_ban LIKE ?")) {
+                        psRevenue.setString(1, "%" + name + "%");
+                        try (ResultSet rr = psRevenue.executeQuery()) {
+                            if (rr.next()) revenue = rr.getDouble(1);
+                        }
                     }
-                }
-                try (PreparedStatement psCustomers = conn.prepareStatement(
-                        "SELECT COUNT(*) FROM users WHERE UPPER(role) = 'CUSTOMER' AND LOWER(COALESCE(created_by, '')) LIKE LOWER(?)")) {
-                    psCustomers.setString(1, "%" + name + "%");
-                    try (ResultSet rc = psCustomers.executeQuery()) {
-                        if (rc.next()) customers = rc.getInt(1);
+                    try (PreparedStatement psCustomers = conn.prepareStatement(
+                            "SELECT COUNT(*) FROM users WHERE UPPER(role) = 'CUSTOMER' AND LOWER(COALESCE(created_by, '')) LIKE LOWER(?)")) {
+                        psCustomers.setString(1, "%" + name + "%");
+                        try (ResultSet rc = psCustomers.executeQuery()) {
+                            if (rc.next()) customers = rc.getInt(1);
+                        }
                     }
+                    double revenueScore = Math.min(50, revenue / 1000000.0);
+                    double customerScore = Math.min(30, customers * 5);
+                    double attendanceScore = Math.min(20, hours / 176.0 * 20);
+                    double kpi = revenueScore + customerScore + attendanceScore;
+                    kpi = Math.round(kpi * 10.0) / 10.0;
+
+                    String recommendation;
+                    if (kpi >= 85) recommendation = "GOLD - DE XUAT KHEN THUONG";
+                    else if (kpi >= 70) recommendation = "DE XUAT KHEN THUONG";
+                    else if (kpi >= 50) recommendation = "TIEP TUC THEO DOI";
+                    else recommendation = "CAN CO VAN / DAO TAO";
+
+                    list.add(new Object[]{
+                        rs.getInt("id"), name, String.format("%,.0f VND", revenue),
+                        customers, String.format("%.1f h", hours), kpi,
+                        recommendation, rs.getString("chuc_vu")
+                    });
                 }
-                double revenueScore = Math.min(50, revenue / 1000000.0);
-                double customerScore = Math.min(30, customers * 5);
-                double attendanceScore = Math.min(20, hours / 176.0 * 20);
-                double kpi = revenueScore + customerScore + attendanceScore;
-                kpi = Math.round(kpi * 10.0) / 10.0;
-
-                String recommendation;
-                if (kpi >= 85) recommendation = "GOLD - DE XUAT KHEN THUONG";
-                else if (kpi >= 70) recommendation = "DE XUAT KHEN THUONG";
-                else if (kpi >= 50) recommendation = "TIEP TUC THEO DOI";
-                else recommendation = "CAN CO VAN / DAO TAO";
-
-                list.add(new Object[]{
-                    rs.getInt("id"), name, String.format("%,.0f VND", revenue),
-                    customers, String.format("%.1f h", hours), kpi,
-                    recommendation, rs.getString("chuc_vu")
-                });
             }
         } catch (SQLException e) { e.printStackTrace(); }
         list.sort((a, b) -> Double.compare((double) b[5], (double) a[5]));
         return list;
+    }
+
+    private static void ensureKpiSchema(Connection conn) throws SQLException {
+        ensureUsersAndOrdersSchema(conn);
+        try (Statement stmt = conn.createStatement()) {
+            stmt.execute("CREATE TABLE IF NOT EXISTS NhanVien (id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                         "ho_ten TEXT NOT NULL, chuc_vu TEXT NOT NULL, ca_lam TEXT NOT NULL, luong REAL NOT NULL, " +
+                         "sdt TEXT NOT NULL, so_gio_lam REAL DEFAULT 0, luong_gio REAL DEFAULT 0, " +
+                         "username TEXT DEFAULT '', password TEXT DEFAULT '')");
+            stmt.execute("CREATE TABLE IF NOT EXISTS HoaDon (id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                         "khach_hang TEXT NOT NULL, nhan_vien_ban TEXT NOT NULL, ca_lam TEXT NOT NULL, " +
+                         "ngay_tao TEXT NOT NULL, dot_khuyen_mai TEXT DEFAULT 'None', tong_tien REAL NOT NULL, " +
+                         "chi_tiet TEXT NOT NULL)");
+        }
+        ensureColumn(conn, "NhanVien", "so_gio_lam", "REAL DEFAULT 0");
+        ensureColumn(conn, "NhanVien", "luong_gio", "REAL DEFAULT 0");
     }
 
     public static boolean addEmployeeWithAccount(String name, String role, String shift, double hours, double hourlyRate, String phone, String username, String password) {
@@ -405,7 +739,9 @@ public class DatabaseHelper {
                 else if (role.toUpperCase().contains("WAREHOUSE")) sysRole = "WAREHOUSE";
 
                 try (PreparedStatement psUser = conn.prepareStatement(
-                        "INSERT OR REPLACE INTO users (username, password, role, full_name, phone) VALUES (?, ?, ?, ?, ?)")) {
+                        "INSERT INTO users (username, password, role, full_name, phone) VALUES (?, ?, ?, ?, ?) " +
+                        "ON CONFLICT(username) DO UPDATE SET password=excluded.password, role=excluded.role, " +
+                        "full_name=excluded.full_name, phone=excluded.phone")) {
                     psUser.setString(1, username.trim());
                     psUser.setString(2, password.trim());
                     psUser.setString(3, sysRole);
@@ -456,7 +792,9 @@ public class DatabaseHelper {
                 else if (role.toUpperCase().contains("WAREHOUSE")) sysRole = "WAREHOUSE";
 
                 try (PreparedStatement psUser = conn.prepareStatement(
-                        "INSERT OR REPLACE INTO users (username, password, role, full_name, phone) VALUES (?, ?, ?, ?, ?)")) {
+                        "INSERT INTO users (username, password, role, full_name, phone) VALUES (?, ?, ?, ?, ?) " +
+                        "ON CONFLICT(username) DO UPDATE SET password=excluded.password, role=excluded.role, " +
+                        "full_name=excluded.full_name, phone=excluded.phone")) {
                     psUser.setString(1, newUsername.trim());
                     psUser.setString(2, password.trim());
                     psUser.setString(3, sysRole);
@@ -663,10 +1001,16 @@ public class DatabaseHelper {
         String sql = "INSERT INTO SanPham (danh_muc_lon, danh_muc_con, ten, gia, ton_kho, muc_bao_dong, dot_khuyen_mai, hien_thi, hinh_anh) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
         try (Connection conn = DriverManager.getConnection(DB_URL);
              PreparedStatement pstmt = conn.prepareStatement(sql)) {
+            conn.setAutoCommit(false);
             pstmt.setString(1, mainCat); pstmt.setString(2, subCat); pstmt.setString(3, name);
             pstmt.setDouble(4, price); pstmt.setInt(5, stock); pstmt.setInt(6, alertLevel);
             pstmt.setString(7, promo); pstmt.setInt(8, visible ? 1 : 0); pstmt.setString(9, img);
             pstmt.executeUpdate();
+            try (Statement stmt = conn.createStatement();
+                 ResultSet rs = stmt.executeQuery("SELECT last_insert_rowid()")) {
+                if (rs.next()) reconcileProductBatches(conn, rs.getInt(1), name, stock);
+            }
+            conn.commit();
         } catch (SQLException e) { e.printStackTrace(); }
     }
 
@@ -678,11 +1022,96 @@ public class DatabaseHelper {
         String sql = "UPDATE SanPham SET ten = ?, gia = ?, ton_kho = ?, muc_bao_dong = ?, dot_khuyen_mai = ?, hien_thi = ?, hinh_anh = ? WHERE id = ?";
         try (Connection conn = DriverManager.getConnection(DB_URL);
              PreparedStatement pstmt = conn.prepareStatement(sql)) {
+            conn.setAutoCommit(false);
             pstmt.setString(1, name); pstmt.setDouble(2, price); pstmt.setInt(3, stock);
             pstmt.setInt(4, alertLevel); pstmt.setString(5, promo); pstmt.setInt(6, visible ? 1 : 0);
             pstmt.setString(7, img); pstmt.setInt(8, id);
             pstmt.executeUpdate();
+            reconcileProductBatches(conn, id, name, stock);
+            conn.commit();
         } catch (SQLException e) { e.printStackTrace(); }
+    }
+
+    public static boolean updateProductStock(int id, int stock, int alertLevel) {
+        if (stock < 0 || alertLevel < 0) return false;
+        try (Connection conn = DriverManager.getConnection(DB_URL)) {
+            conn.setAutoCommit(false);
+            String name;
+            try (PreparedStatement ps = conn.prepareStatement("SELECT ten FROM SanPham WHERE id = ?")) {
+                ps.setInt(1, id);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        conn.rollback();
+                        return false;
+                    }
+                    name = rs.getString(1);
+                }
+            }
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE SanPham SET ton_kho = ?, muc_bao_dong = ? WHERE id = ?")) {
+                ps.setInt(1, stock);
+                ps.setInt(2, alertLevel);
+                ps.setInt(3, id);
+                ps.executeUpdate();
+            }
+            reconcileProductBatches(conn, id, name, stock);
+            conn.commit();
+            return true;
+        } catch (SQLException e) {
+            e.printStackTrace();
+            return false;
+        }
+    }
+
+    public static boolean updateBatchRemaining(int batchId, int newRemaining, String supplier, String expiryDate) {
+        if (newRemaining < 0) return false;
+        try (Connection conn = DriverManager.getConnection(DB_URL)) {
+            conn.setAutoCommit(false);
+            int productId;
+            int oldRemaining;
+            int imported;
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT san_pham_id, so_luong_con, so_luong_nhap FROM LoNhapKho WHERE id = ?")) {
+                ps.setInt(1, batchId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        conn.rollback();
+                        return false;
+                    }
+                    productId = rs.getInt(1);
+                    oldRemaining = rs.getInt(2);
+                    imported = rs.getInt(3);
+                }
+            }
+            if (newRemaining > imported) {
+                conn.rollback();
+                return false;
+            }
+            int difference = newRemaining - oldRemaining;
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE SanPham SET ton_kho = ton_kho + ? WHERE id = ? AND ton_kho + ? >= 0")) {
+                ps.setInt(1, difference);
+                ps.setInt(2, productId);
+                ps.setInt(3, difference);
+                if (ps.executeUpdate() == 0) {
+                    conn.rollback();
+                    return false;
+                }
+            }
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE LoNhapKho SET so_luong_con = ?, ncc = ?, han_su_dung = ? WHERE id = ?")) {
+                ps.setInt(1, newRemaining);
+                ps.setString(2, supplier);
+                ps.setString(3, expiryDate);
+                ps.setInt(4, batchId);
+                ps.executeUpdate();
+            }
+            conn.commit();
+            return true;
+        } catch (SQLException e) {
+            e.printStackTrace();
+            return false;
+        }
     }
 
     public static void deleteProduct(int id) {
@@ -690,7 +1119,11 @@ public class DatabaseHelper {
              PreparedStatement pstmt = conn.prepareStatement("DELETE FROM SanPham WHERE id = ?")) {
             pstmt.setInt(1, id);
             pstmt.executeUpdate();
-        } catch (SQLException e) { e.printStackTrace(); }
+        } catch (SQLException e) {
+            JOptionPane.showMessageDialog(null,
+                    "Cannot delete this product while inventory batches or damage records reference it.\n" + e.getMessage(),
+                    "Product Is In Use", JOptionPane.WARNING_MESSAGE);
+        }
     }
 
     public static List<Object[]> getPromoReport() {
@@ -789,10 +1222,15 @@ public class DatabaseHelper {
                 psUpdB.executeUpdate();
             }
 
-            try (PreparedStatement psUpdP = conn.prepareStatement("UPDATE SanPham SET ton_kho = MAX(0, ton_kho - ?) WHERE id = ?")) {
+            try (PreparedStatement psUpdP = conn.prepareStatement(
+                    "UPDATE SanPham SET ton_kho = ton_kho - ? WHERE id = ? AND ton_kho >= ?")) {
                 psUpdP.setInt(1, qtyToDispatch);
                 psUpdP.setInt(2, prodId);
-                psUpdP.executeUpdate();
+                psUpdP.setInt(3, qtyToDispatch);
+                if (psUpdP.executeUpdate() == 0) {
+                    conn.rollback();
+                    return false;
+                }
             }
 
             conn.commit();
@@ -849,30 +1287,20 @@ public class DatabaseHelper {
                 conn.rollback();
                 return false;
             }
+            if (!deductInventoryBatches(conn, prodId, qty)) {
+                conn.rollback();
+                return false;
+            }
             try (PreparedStatement p1 = conn.prepareStatement("INSERT INTO HangHuBe (san_pham_id, ten_sp, so_luong_hong, nguyen_nhan, trang_thai_xu_ly, ngay_ghi_nhan) VALUES (?, ?, ?, ?, 'Confirmed & Stock Deducted', ?)")) {
                 p1.setInt(1, prodId); p1.setString(2, prodName); p1.setInt(3, qty); p1.setString(4, reason); p1.setString(5, now);
                 p1.executeUpdate();
             }
-            try (PreparedStatement p2 = conn.prepareStatement("UPDATE SanPham SET ton_kho = MAX(0, ton_kho - ?) WHERE id = ?")) {
-                p2.setInt(1, qty); p2.setInt(2, prodId);
-                p2.executeUpdate();
-            }
-            int remaining = qty;
-            try (PreparedStatement batchRows = conn.prepareStatement(
-                    "SELECT id, so_luong_con FROM LoNhapKho WHERE san_pham_id = ? AND so_luong_con > 0 ORDER BY ngay_nhap ASC, id ASC");
-                 PreparedStatement deductBatch = conn.prepareStatement(
-                     "UPDATE LoNhapKho SET so_luong_con = MAX(0, so_luong_con - ?) WHERE id = ?")) {
-                batchRows.setInt(1, prodId);
-                try (ResultSet batches = batchRows.executeQuery()) {
-                    while (batches.next() && remaining > 0) {
-                        int batchId = batches.getInt("id");
-                        int batchRemaining = batches.getInt("so_luong_con");
-                        int deduct = Math.min(remaining, batchRemaining);
-                        deductBatch.setInt(1, deduct);
-                        deductBatch.setInt(2, batchId);
-                        deductBatch.executeUpdate();
-                        remaining -= deduct;
-                    }
+            try (PreparedStatement p2 = conn.prepareStatement(
+                    "UPDATE SanPham SET ton_kho = ton_kho - ? WHERE id = ? AND ton_kho >= ?")) {
+                p2.setInt(1, qty); p2.setInt(2, prodId); p2.setInt(3, qty);
+                if (p2.executeUpdate() == 0) {
+                    conn.rollback();
+                    return false;
                 }
             }
             conn.commit();
@@ -962,28 +1390,18 @@ public class DatabaseHelper {
                     if (rsP.next() && !"None".equals(rsP.getString(1))) appliedPromo = rsP.getString(1);
                 }
 
-                try (PreparedStatement updateStock = conn.prepareStatement("UPDATE SanPham SET ton_kho = ton_kho - ? WHERE id = ? AND ton_kho >= ?")) {
+                if (!deductInventoryBatches(conn, prodId, qtyToBuy)) {
+                    conn.rollback();
+                    JOptionPane.showMessageDialog(null, "Insufficient batch stock for '" + name + "'!");
+                    return false;
+                }
+                try (PreparedStatement updateStock = conn.prepareStatement(
+                        "UPDATE SanPham SET ton_kho = ton_kho - ? WHERE id = ? AND ton_kho >= ?")) {
                     updateStock.setInt(1, qtyToBuy); updateStock.setInt(2, prodId); updateStock.setInt(3, qtyToBuy);
                     if (updateStock.executeUpdate() == 0) {
                         conn.rollback();
                         JOptionPane.showMessageDialog(null, "Insufficient stock for '" + name + "'!");
                         return false;
-                    }
-                }
-
-                int remaining = qtyToBuy;
-                try (PreparedStatement psBatch = conn.prepareStatement("SELECT id, so_luong_con FROM LoNhapKho WHERE san_pham_id = ? AND so_luong_con > 0 ORDER BY id ASC")) {
-                    psBatch.setInt(1, prodId);
-                    ResultSet rsB = psBatch.executeQuery();
-                    while (rsB.next() && remaining > 0) {
-                        int batchId = rsB.getInt("id");
-                        int avail = rsB.getInt("so_luong_con");
-                        int take = Math.min(avail, remaining);
-                        try (PreparedStatement updB = conn.prepareStatement("UPDATE LoNhapKho SET so_luong_con = so_luong_con - ? WHERE id = ?")) {
-                            updB.setInt(1, take); updB.setInt(2, batchId);
-                            updB.executeUpdate();
-                        }
-                        remaining -= take;
                     }
                 }
             }
@@ -1091,9 +1509,26 @@ public class DatabaseHelper {
             }
             try (PreparedStatement p2 = conn.prepareStatement("UPDATE SanPham SET ton_kho = ton_kho + ? WHERE id = ?")) {
                 p2.setInt(1, qtyReturn); p2.setInt(2, prodId);
-                p2.executeUpdate();
+                if (p2.executeUpdate() == 0) {
+                    conn.rollback();
+                    return false;
+                }
+            }
+            try (PreparedStatement pReturnBatch = conn.prepareStatement(
+                    "INSERT INTO LoNhapKho (san_pham_id, ten_sp, ncc, ngay_nhap, han_su_dung, so_luong_nhap, so_luong_con) " +
+                    "VALUES (?, ?, 'Customer return', ?, '', ?, ?)")) {
+                pReturnBatch.setInt(1, prodId);
+                pReturnBatch.setString(2, prodName);
+                pReturnBatch.setString(3, LocalDate.now().format(DateTimeFormatter.ofPattern("dd/MM/yyyy")));
+                pReturnBatch.setInt(4, qtyReturn);
+                pReturnBatch.setInt(5, qtyReturn);
+                pReturnBatch.executeUpdate();
             }
             if (isExchange) {
+                if (!deductInventoryBatches(conn, exchangeProdId, exchangeQty)) {
+                    conn.rollback();
+                    return false;
+                }
                 try (PreparedStatement p3 = conn.prepareStatement(
                         "UPDATE SanPham SET ton_kho = ton_kho - ? WHERE id = ? AND ton_kho >= ?")) {
                     p3.setInt(1, exchangeQty); p3.setInt(2, exchangeProdId); p3.setInt(3, exchangeQty);

@@ -142,7 +142,7 @@ public class ModuleChartsPanel extends JPanel {
         statusCounts.put("RETURNED_REFUNDED", 0);
         statusCounts.put("RETURN_REJECTED", 0);
 
-        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db");
+        try (Connection conn = DatabaseHelper.getConnection();
              Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery("SELECT order_date, total_amount, status FROM orders")) {
             while (rs.next()) {

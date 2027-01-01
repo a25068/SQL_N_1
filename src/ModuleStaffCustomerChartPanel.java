@@ -332,7 +332,7 @@ public class ModuleStaffCustomerChartPanel extends JPanel {
                 JOptionPane.showMessageDialog(this, "This phone number is already registered!", "Duplicate Phone", JOptionPane.WARNING_MESSAGE);
                 return;
             }
-            try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db");
+            try (Connection conn = DatabaseHelper.getConnection();
                  PreparedStatement ps = conn.prepareStatement("INSERT INTO users (username, password, role, full_name, phone, points, created_by) VALUES (?, ?, 'CUSTOMER', ?, ?, 0, ?)")) {
                 String code = "KH" + (System.currentTimeMillis() % 1000000);
                 ps.setString(1, code);
@@ -610,7 +610,7 @@ public class ModuleStaffCustomerChartPanel extends JPanel {
                 double newTotHours = baseHours + addH;
                 double newSalary = newTotHours * rt;
 
-                try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db");
+                try (Connection conn = DatabaseHelper.getConnection();
                      PreparedStatement ps = conn.prepareStatement("UPDATE NhanVien SET so_gio_lam=?, luong_gio=?, luong=? WHERE id=?")) {
                     ps.setDouble(1, newTotHours);
                     ps.setDouble(2, rt);

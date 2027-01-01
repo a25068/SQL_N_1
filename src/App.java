@@ -12,6 +12,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
@@ -27,14 +28,15 @@ public class App {
     }
 
     public static void main(String[] args) {
+        DatabaseHelper.initDatabase();
         initRoleAccountsInDatabase();
         SwingUtilities.invokeLater(App::buildMainWindow);
     }
 
     private static void initRoleAccountsInDatabase() {
-        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db");
+        try (Connection conn = DatabaseHelper.getConnection();
              Statement st = conn.createStatement()) {
-            st.execute("CREATE TABLE IF NOT EXISTS users (username TEXT PRIMARY KEY, password TEXT, role TEXT, full_name TEXT)");
+            st.execute("CREATE TABLE IF NOT EXISTS users (username TEXT PRIMARY KEY, password TEXT, role TEXT, full_name TEXT, phone TEXT, created_by TEXT, points INTEGER DEFAULT 0, status TEXT DEFAULT 'Active')");
             try { st.execute("ALTER TABLE users ADD COLUMN phone TEXT"); } catch (Exception ignored) {}
             try { st.execute("ALTER TABLE users ADD COLUMN points INTEGER DEFAULT 0"); } catch (Exception ignored) {}
             try { st.execute("ALTER TABLE users ADD COLUMN created_by TEXT"); } catch (Exception ignored) {}
@@ -49,7 +51,8 @@ public class App {
                     "total_amount REAL, " +
                     "payment_method TEXT, " +
                     "status TEXT DEFAULT 'COMPLETED', " +
-                    "return_reason TEXT)");
+                    "return_reason TEXT, " +
+                    "FOREIGN KEY (customer_username) REFERENCES users(username) ON UPDATE CASCADE ON DELETE SET NULL)");
 
             st.execute("DELETE FROM users WHERE username IN ('kho', 'banhang')");
             ResultSet rsSeeded = st.executeQuery("SELECT setting_value FROM app_settings WHERE setting_key='staff_accounts_seeded'");
@@ -61,9 +64,9 @@ public class App {
                 st.execute("INSERT OR IGNORE INTO users (username, password, role, full_name, phone) VALUES ('sales', '345678', 'STAFF_MGR', 'Sales Manager', '0900000003')");
                 st.execute("INSERT OR REPLACE INTO app_settings (setting_key, setting_value) VALUES ('staff_accounts_seeded', '1')");
             }
-            st.execute("INSERT OR IGNORE INTO users (username, password, role, full_name, phone) VALUES ('khach1', '123456', 'CUSTOMER', 'Nguyen Van A', '0912345678')");
-            st.execute("INSERT OR IGNORE INTO users (username, password, role, full_name, phone, points, created_by) " +
-                       "VALUES ('khach_inactive', '123456', 'CUSTOMER', 'Tran Thi B (Inactive)', '0988777666', 0, 'Store Administrator')");
+            seedCustomerIfPhoneMissing(conn, "khach1", "123456", "Nguyen Van A", "0912345678", null);
+            seedCustomerIfPhoneMissing(conn, "khach_inactive", "123456", "Tran Thi B (Inactive)",
+                    "0988777666", "Store Administrator");
 
             ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM orders");
             if (rs.next() && rs.getInt(1) == 0) {
@@ -71,6 +74,27 @@ public class App {
                         "VALUES ('ORD-20261127-001', 'khach1', 'Nguyen Van A', '2026-11-27 08:30', 'Australian Beef Sliced (x1), Dalat Cabbage (x2)', 145000, 'MoMo E-Wallet', 'COMPLETED', '')");
             }
         } catch (Exception ignored) {}
+    }
+
+    private static void seedCustomerIfPhoneMissing(Connection conn, String username, String password,
+                                                   String fullName, String phone, String createdBy) throws SQLException {
+        try (PreparedStatement find = conn.prepareStatement(
+                "SELECT 1 FROM users WHERE UPPER(role) = 'CUSTOMER' AND TRIM(phone) = ? LIMIT 1")) {
+            find.setString(1, phone);
+            try (ResultSet rs = find.executeQuery()) {
+                if (rs.next()) return;
+            }
+        }
+        String sql = "INSERT OR IGNORE INTO users (username, password, role, full_name, phone, created_by) " +
+                "VALUES (?, ?, 'CUSTOMER', ?, ?, ?)";
+        try (PreparedStatement insert = conn.prepareStatement(sql)) {
+            insert.setString(1, username);
+            insert.setString(2, password);
+            insert.setString(3, fullName);
+            insert.setString(4, phone);
+            insert.setString(5, createdBy);
+            insert.executeUpdate();
+        }
     }
 
     private static boolean isStaffOrAdminRole(String role) {
@@ -828,7 +852,7 @@ public class App {
 
         Runnable loadOrders = () -> {
             model.setRowCount(0);
-            try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db")) {
+            try (Connection conn = DatabaseHelper.getConnection()) {
                 String sql = isCustomerView
                     ? "SELECT order_id, customer_name, order_date, items_summary, total_amount, payment_method, status, return_reason FROM orders WHERE customer_username=? ORDER BY order_date DESC"
                     : "SELECT order_id, customer_name, order_date, items_summary, total_amount, payment_method, status, return_reason FROM orders ORDER BY order_date DESC";
@@ -889,7 +913,7 @@ public class App {
                     return;
                 }
                 String fullNote = cmbType.getSelectedItem() + " - " + reason;
-                try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db");
+                try (Connection conn = DatabaseHelper.getConnection();
                      PreparedStatement ps = conn.prepareStatement("UPDATE orders SET status='RETURN_REQUESTED', return_reason=? WHERE order_id=?")) {
                     ps.setString(1, fullNote);
                     ps.setString(2, orderId);
@@ -912,7 +936,7 @@ public class App {
             String orderId = String.valueOf(model.getValueAt(row, 0));
             String oldNote = String.valueOf(model.getValueAt(row, 7));
             String updatedNote = oldNote.isEmpty() ? "Approved in-store return & refund" : oldNote + " [APPROVED]";
-            try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db");
+            try (Connection conn = DatabaseHelper.getConnection();
                  PreparedStatement ps = conn.prepareStatement("UPDATE orders SET status='RETURNED_REFUNDED', return_reason=? WHERE order_id=?")) {
                 ps.setString(1, updatedNote);
                 ps.setString(2, orderId);
@@ -934,7 +958,7 @@ public class App {
             String orderId = String.valueOf(model.getValueAt(row, 0));
             String reason = JOptionPane.showInputDialog(panel, "Enter rejection reason for Order " + orderId + ":");
             if (reason != null && !reason.trim().isEmpty()) {
-                try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db");
+                try (Connection conn = DatabaseHelper.getConnection();
                      PreparedStatement ps = conn.prepareStatement("UPDATE orders SET status='RETURN_REJECTED', return_reason=? WHERE order_id=?")) {
                     ps.setString(1, "Rejected: " + reason.trim());
                     ps.setString(2, orderId);
@@ -993,7 +1017,7 @@ public class App {
 
         Runnable loadCustomers = () -> {
             model.setRowCount(0);
-            try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db");
+            try (Connection conn = DatabaseHelper.getConnection();
                  Statement st = conn.createStatement();
                  ResultSet rs = st.executeQuery("SELECT username, full_name, phone, password, role FROM users WHERE role = 'CUSTOMER' ORDER BY username ASC")) {
                 while (rs.next()) {
@@ -1042,7 +1066,7 @@ public class App {
                     JOptionPane.showMessageDialog(panel, "This phone number is already registered!", "Duplicate Phone", JOptionPane.WARNING_MESSAGE);
                     return;
                 }
-                try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db");
+                try (Connection conn = DatabaseHelper.getConnection();
                      PreparedStatement ps = conn.prepareStatement("INSERT INTO users (username, password, role, full_name, phone) VALUES (?, ?, 'CUSTOMER', ?, ?)")) {
                     ps.setString(1, u);
                     ps.setString(2, pw);
@@ -1090,7 +1114,7 @@ public class App {
                     JOptionPane.showMessageDialog(panel, "This phone number is already registered!", "Duplicate Phone", JOptionPane.WARNING_MESSAGE);
                     return;
                 }
-                try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db");
+                try (Connection conn = DatabaseHelper.getConnection();
                      PreparedStatement ps = conn.prepareStatement("UPDATE users SET full_name=?, phone=?, password=? WHERE username=? AND role='CUSTOMER'")) {
                     ps.setString(1, newName);
                     ps.setString(2, newPhone);
@@ -1117,7 +1141,7 @@ public class App {
             int confirm = JOptionPane.showConfirmDialog(panel, "Delete customer account \"" + fullName + " (" + username + ")\"?", "Confirm Delete", JOptionPane.YES_NO_OPTION);
             if (confirm != JOptionPane.YES_OPTION) return;
 
-            try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db");
+            try (Connection conn = DatabaseHelper.getConnection();
                  PreparedStatement ps = conn.prepareStatement("DELETE FROM users WHERE username=? AND role='CUSTOMER'")) {
                 ps.setString(1, username);
                 ps.executeUpdate();
@@ -1188,7 +1212,7 @@ public class App {
 
         java.util.function.BooleanSupplier loadUsers = () -> {
             model.setRowCount(0);
-            try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db");
+            try (Connection conn = DatabaseHelper.getConnection();
                  Statement st = conn.createStatement();
                  ResultSet rs = st.executeQuery("SELECT username, COALESCE(phone, ''), password, role, full_name FROM users WHERE role IN ('ADMIN', 'WAREHOUSE', 'STAFF_MGR')")) {
                 while (rs.next()) {
@@ -1241,7 +1265,7 @@ public class App {
                 JOptionPane.showMessageDialog(panel, "Username, Full Name / Title, and Password cannot be empty!");
                 return;
             }
-            try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db");
+            try (Connection conn = DatabaseHelper.getConnection();
                  PreparedStatement ps = conn.prepareStatement("INSERT INTO users (username, password, role, full_name, phone) VALUES (?, ?, ?, ?, ?)")) {
                 ps.setString(1, username);
                 ps.setString(2, password);
@@ -1291,7 +1315,7 @@ public class App {
                 JOptionPane.showMessageDialog(panel, "Full Name / Title and Password cannot be empty!");
                 return;
             }
-            try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db")) {
+            try (Connection conn = DatabaseHelper.getConnection()) {
                 if ("ADMIN".equals(oldRole) && !"ADMIN".equals(role)) {
                     try (PreparedStatement countAdmins = conn.prepareStatement("SELECT COUNT(*) FROM users WHERE role='ADMIN'");
                          ResultSet rs = countAdmins.executeQuery()) {
@@ -1335,7 +1359,7 @@ public class App {
             }
             if (JOptionPane.showConfirmDialog(panel, "Delete staff account \"" + fullName + " (" + username + ")\"?", "Confirm Delete", JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return;
 
-            try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db")) {
+            try (Connection conn = DatabaseHelper.getConnection()) {
                 if ("ADMIN".equals(role)) {
                     try (PreparedStatement countAdmins = conn.prepareStatement("SELECT COUNT(*) FROM users WHERE role='ADMIN'");
                          ResultSet rs = countAdmins.executeQuery()) {
@@ -1372,7 +1396,7 @@ public class App {
             if (JOptionPane.showConfirmDialog(panel, new Object[]{"Username: " + username, "New Password:", txtNewPass}, "Update Password", JOptionPane.OK_CANCEL_OPTION) == JOptionPane.OK_OPTION) {
                 String np = txtNewPass.getText().trim();
                 if (!np.isEmpty()) {
-                    try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db");
+                    try (Connection conn = DatabaseHelper.getConnection();
                          PreparedStatement ps = conn.prepareStatement("UPDATE users SET password=? WHERE username=?")) {
                         ps.setString(1, np);
                         ps.setString(2, username);
@@ -1541,7 +1565,7 @@ public class App {
 
         Runnable loadVideos = () -> {
             model.setRowCount(0);
-            try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db");
+            try (Connection conn = DatabaseHelper.getConnection();
                  Statement st = conn.createStatement()) {
                 st.execute("CREATE TABLE IF NOT EXISTS recipe_videos (slot INTEGER PRIMARY KEY, title TEXT, img_path TEXT, video_path TEXT)");
                 ResultSet rsCount = st.executeQuery("SELECT COUNT(*) FROM recipe_videos");
@@ -1652,7 +1676,7 @@ public class App {
                     JOptionPane.showMessageDialog(panel, "Please enter a dish title and choose an .mp4 video file!");
                     return;
                 }
-                try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db");
+                try (Connection conn = DatabaseHelper.getConnection();
                      PreparedStatement ps = conn.prepareStatement("INSERT INTO recipe_videos (slot, title, img_path, video_path) VALUES (?, ?, ?, ?)")) {
                     ps.setInt(1, slotToSave);
                     ps.setString(2, titleVal);
@@ -1716,7 +1740,7 @@ public class App {
             if (JOptionPane.showConfirmDialog(panel, inputs, "Edit Dish Video #" + (slotId + 1), JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE) == JOptionPane.OK_OPTION) {
                 String newTitle = txtTitle.getText().trim().isEmpty() ? currentTitle : txtTitle.getText().trim();
                 String newVideo = txtUrl.getText().trim();
-                try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db")) {
+                try (Connection conn = DatabaseHelper.getConnection()) {
                     if (extractedDirHolder[0] != null) {
                         try (PreparedStatement ps = conn.prepareStatement("UPDATE recipe_videos SET title=?, img_path=?, video_path=? WHERE slot=?")) {
                             ps.setString(1, newTitle);
@@ -1756,7 +1780,7 @@ public class App {
             int confirm = JOptionPane.showConfirmDialog(panel, "Delete video \"" + title + "\"?", "Confirm Delete", JOptionPane.YES_NO_OPTION);
             if (confirm != JOptionPane.YES_OPTION) return;
 
-            try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db");
+            try (Connection conn = DatabaseHelper.getConnection();
                  PreparedStatement ps = conn.prepareStatement("DELETE FROM recipe_videos WHERE slot=?")) {
                 ps.setInt(1, slotId);
                 ps.executeUpdate();
@@ -1896,7 +1920,7 @@ public class App {
                 lblError.setText("Please enter both phone number and password.");
                 return;
             }
-            try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db");
+            try (Connection conn = DatabaseHelper.getConnection();
                  PreparedStatement ps = conn.prepareStatement("SELECT username, role, full_name FROM users WHERE phone=? AND password=?")) {
                 ps.setString(1, phone);
                 ps.setString(2, p);

@@ -112,7 +112,7 @@ public class ModuleWarehousePanel extends JPanel {
     }
 
     private void ensureSupplierColumns() {
-        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db");
+        try (Connection conn = DatabaseHelper.getConnection();
              Statement st = conn.createStatement()) {
             try { st.execute("ALTER TABLE NhaCungCap ADD COLUMN trang_thai TEXT DEFAULT 'ACTIVE'"); } catch (Exception ignored) {}
             try { st.execute("ALTER TABLE NhaCungCap ADD COLUMN ngay_ngung TEXT DEFAULT ''"); } catch (Exception ignored) {}
@@ -121,7 +121,7 @@ public class ModuleWarehousePanel extends JPanel {
     }
 
     private boolean isSupplierDuplicate(String name, String phone, int excludeId) {
-        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db");
+        try (Connection conn = DatabaseHelper.getConnection();
              PreparedStatement ps = conn.prepareStatement(
                      "SELECT COUNT(*) FROM NhaCungCap WHERE (LOWER(TRIM(ten_ncc)) = LOWER(TRIM(?)) OR (TRIM(?) <> '' AND TRIM(sdt) = TRIM(?))) AND id <> ?")) {
             ps.setString(1, name);
@@ -271,9 +271,14 @@ public class ModuleWarehousePanel extends JPanel {
                         JTextField txtQty = new JTextField(model.getValueAt(modelRow, 5).toString());
                         Object[] inputs = {"Supplier:", txtNcc, "Expiry Date:", txtHsd, "Remaining Qty:", txtQty};
                         if (JOptionPane.showConfirmDialog(this, inputs, "Edit Batch", JOptionPane.OK_CANCEL_OPTION) == JOptionPane.OK_OPTION) {
-                            runUpdate("UPDATE LoNhapKho SET ncc=?, han_su_dung=?, so_luong_con=? WHERE id=?",
-                                    txtNcc.getText().trim(), txtHsd.getText().trim(), Integer.parseInt(txtQty.getText().trim()), id);
-                            reloadAll();
+                            if (DatabaseHelper.updateBatchRemaining(id, Integer.parseInt(txtQty.getText().trim()),
+                                    txtNcc.getText().trim(), txtHsd.getText().trim())) {
+                                reloadAll();
+                            } else {
+                                JOptionPane.showMessageDialog(this,
+                                        "Remaining quantity must be between zero and the quantity originally received.",
+                                        "Invalid Batch Quantity", JOptionPane.WARNING_MESSAGE);
+                            }
                         }
                     } else if (title.startsWith("2.")) {
                         int id = Integer.parseInt(model.getValueAt(modelRow, 0).toString());
@@ -281,9 +286,15 @@ public class ModuleWarehousePanel extends JPanel {
                         JTextField txtAlert = new JTextField(model.getValueAt(modelRow, 3).toString());
                         Object[] inputs = {"Current Stock:", txtStock, "Alert Threshold:", txtAlert};
                         if (JOptionPane.showConfirmDialog(this, inputs, "Edit Stock Alert", JOptionPane.OK_CANCEL_OPTION) == JOptionPane.OK_OPTION) {
-                            runUpdate("UPDATE SanPham SET ton_kho=?, muc_bao_dong=? WHERE id=?",
-                                    Integer.parseInt(txtStock.getText().trim()), Integer.parseInt(txtAlert.getText().trim()), id);
-                            reloadAll();
+                            if (DatabaseHelper.updateProductStock(id,
+                                    Integer.parseInt(txtStock.getText().trim()),
+                                    Integer.parseInt(txtAlert.getText().trim()))) {
+                                reloadAll();
+                            } else {
+                                JOptionPane.showMessageDialog(this,
+                                        "Stock and alert level must be non-negative, and product must exist.",
+                                        "Invalid Stock", JOptionPane.WARNING_MESSAGE);
+                            }
                         }
                     } else if (title.startsWith("3.")) {
                         String tenSp = model.getValueAt(modelRow, 1).toString();
@@ -381,7 +392,7 @@ public class ModuleWarehousePanel extends JPanel {
     }
 
     private void runUpdate(String sql, Object... params) {
-        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db");
+        try (Connection conn = DatabaseHelper.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             for (int i = 0; i < params.length; i++) {
                 ps.setObject(i + 1, params[i]);
@@ -414,7 +425,7 @@ public class ModuleWarehousePanel extends JPanel {
         nccModel.setRowCount(0);
         DateTimeFormatter fmt = DateTimeFormatter.ofPattern("dd/MM/yyyy");
         LocalDate now = LocalDate.now();
-        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:bhx.db");
+        try (Connection conn = DatabaseHelper.getConnection();
              Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery("SELECT id, ten_ncc, sdt, dia_chi, COALESCE(trang_thai,'ACTIVE'), COALESCE(ngay_ngung,'') FROM NhaCungCap ORDER BY id ASC")) {
             while (rs.next()) {
